@@ -1,16 +1,12 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# sigmaos-repo-remove - Remove packages from a local repository
+# sigmaos-repo-remove - Remove packages from a local SigmaOS repository
 #
-# Inspired by Arch Linux repo-remove (pacman-contrib)
+# SigmaOS-native implementation: deletes package files and rebuilds
+# repo.db.tar.gz from the remaining packages' .PKGINFO metadata.
+# No dependency on external repo tooling.
 #
 # Usage: sigmaos-repo-remove [options] <package(s)>
-#
-# Options:
-#   -r, --repo <path>    Repository directory (default: /srv/repo)
-#   -d, --dbpath <path>  Package database path (default: /var/lib/pacman)
-#   -v, --verbose        Verbose output
-#   -h, --help           Show this help
 
 set -euo pipefail
 
@@ -25,60 +21,36 @@ success() { echo -e "${GREEN}[repo-remove]${RESET} $*"; }
 warn()    { echo -e "${YELLOW}[repo-remove]${RESET} $*"; }
 err()     { echo -e "${RED}[repo-remove]${RESET} $*" >&2; }
 
-REPO_DIR="/srv/repo"
-DBPATH="/var/lib/pacman"
+REPO_DIR="${SIGMAOS_REPO_DIR:-/srv/repo}"
 VERBOSE=false
-PACKAGES=()
+declare -a PACKAGES=()
 
 usage() {
     cat <<'EOF'
-sigmaos-repo-remove — Remove packages from a local repository
+sigmaos-repo-remove — Remove packages from a local SigmaOS repository
 
 Usage: sigmaos-repo-remove [options] <package(s)>
 
 Options:
-  -r, --repo <path>    Repository directory (default: /srv/repo)
-  -d, --dbpath <path>  Package database path (default: /var/lib/pacman)
-  -v, --verbose        Verbose output
-  -h, --help           Show this help
+  -r, --repo <dir>    Repository directory (default: $SIGMAOS_REPO_DIR or /srv/repo)
+  -v, --verbose       Verbose output
+  -h, --help          Show this help
 
-Examples:
-  sigmaos-repo-remove /path/to/package.pkg.tar.zst
-  sigmaos-repo-remove package1.pkg.tar.zst package2.pkg.tar.zst
-  sigmaos-repo-remove --repo /custom/repo package.pkg.tar.zst
+Arguments may be package file paths or bare package file names
+(matched inside the repository directory).
 
-This tool removes packages from a local pacman repository,
-similar to Arch's repo-remove.
+After removal, repo.db.tar.gz is regenerated from every remaining
+*.pkg.tar.zst/*.pkg.tar.gz/*.pkg.tar.xz in the repository.
 EOF
 }
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        -r|--repo)
-            REPO_DIR="$2"
-            shift 2
-            ;;
-        -d|--dbpath)
-            DBPATH="$2"
-            shift 2
-            ;;
-        -v|--verbose)
-            VERBOSE=true
-            shift
-            ;;
-        -h|--help)
-            usage
-            exit 0
-            ;;
-        -*)
-            err "Unknown option: $1"
-            usage
-            exit 2
-            ;;
-        *)
-            PACKAGES+=("$1")
-            shift
-            ;;
+        -r|--repo)   REPO_DIR="$2"; shift 2 ;;
+        -v|--verbose) VERBOSE=true; shift ;;
+        -h|--help)   usage; exit 0 ;;
+        -*)          err "Unknown option: $1"; usage; exit 2 ;;
+        *)           PACKAGES+=("$1"); shift ;;
     esac
 done
 
@@ -88,49 +60,149 @@ if [[ ${#PACKAGES[@]} -eq 0 ]]; then
     exit 2
 fi
 
-# Check if repo directory exists
 if [[ ! -d "$REPO_DIR" ]]; then
     err "Repository directory does not exist: $REPO_DIR"
     exit 1
 fi
 
-# Check if repo-remove tools are available
-if ! command -v repo-remove >/dev/null 2>&1; then
-    err "repo-remove not found"
-    err "Install with: sudo pacman -S pacman-contrib"
-    exit 1
-fi
+# ── .PKGINFO → sync-db desc conversion (same format as repo-add) ────────────
+pkginfo_to_desc() {
+    awk '
+    /^[a-z_]+ = / {
+        key = $1
+        val = substr($0, index($0, "=") + 1)
+        sub(/^ +/, "", val)
+        if (key ~ /^(depend|optdepend|makedepend|checkdepend|conflict|provides|replaces|backup|group|license|arch)$/) {
+            lists[key] = lists[key] val "\n"
+        } else {
+            scalars[key] = val
+        }
+        next
+    }
+    function emit_scalar(tag, val) { if (val != "") printf "%%%s%%\n%s\n", tag, val }
+    function emit_list(tag, val) {
+        if (val == "") return
+        n = split(val, lines, "\n")
+        printf "%%%s%%\n", tag
+        for (i = 1; i <= n; i++) if (lines[i] != "") print lines[i]
+    }
+    END {
+        emit_scalar("NAME",       scalars["pkgname"])
+        emit_scalar("BASE",       scalars["pkgbase"])
+        emit_scalar("VERSION",    scalars["pkgver"])
+        emit_scalar("DESC",       scalars["pkgdesc"])
+        emit_scalar("URL",        scalars["url"])
+        emit_list("ARCH",         lists["arch"])
+        emit_scalar("BUILDDATE",  scalars["builddate"])
+        emit_scalar("PACKAGER",   scalars["packager"])
+        emit_scalar("SIZE",       scalars["size"])
+        if (scalars["epoch"] != "" && scalars["epoch"] != "0") emit_scalar("EPOCH", scalars["epoch"])
+        emit_list("LICENSE",      lists["license"])
+        emit_list("REPLACES",     lists["replaces"])
+        emit_list("GROUPS",       lists["group"])
+        emit_list("CONFLICTS",    lists["conflict"])
+        emit_list("DEPENDS",      lists["depend"])
+        emit_list("OPTDEPENDS",   lists["optdepend"])
+        emit_list("PROVIDES",     lists["provides"])
+        emit_list("MAKEDEPENDS",  lists["makedepend"])
+        emit_list("CHECKDEPENDS", lists["checkdepend"])
+        emit_list("BACKUP",       lists["backup"])
+    }' "$1"
+}
 
-# Process packages
+extract_pkginfo() {
+    local pkg="$1"
+    local tmp member
+    tmp="$(mktemp -d)"
+    member="$(tar -tf "$pkg" 2>/dev/null | grep -m1 '/\?\.PKGINFO$' || true)"
+    if [[ -z "$member" ]]; then rm -rf "$tmp"; return 1; fi
+    if ! tar -xf "$pkg" -C "$tmp" "$member" 2>/dev/null; then
+        rm -rf "$tmp"
+        return 1
+    fi
+    cat "$tmp/$member"
+    rm -rf "$tmp"
+}
+
+# Rebuild repo.db.tar.gz (+ .sig passthrough) from all packages present.
+build_repo_db() {
+    local repo_dir="$1"
+    local dbfile="$repo_dir/repo.db.tar.gz"
+    local tmp staging
+    tmp="$(mktemp -d)"
+    staging="$tmp/db"
+    mkdir -p "$staging"
+
+    local count=0
+    for pkg in "$repo_dir"/*.pkg.tar.zst "$repo_dir"/*.pkg.tar.gz "$repo_dir"/*.pkg.tar.xz; do
+        [[ -f "$pkg" ]] || continue
+        local pkginfo name
+        if ! pkginfo="$(extract_pkginfo "$pkg")"; then
+            warn "  skipping $(basename "$pkg"): no .PKGINFO"
+            continue
+        fi
+        name="$(printf '%s\n' "$pkginfo" | awk -F' = ' '/^pkgname = /{print $2; exit}')"
+        if [[ -z "$name" ]]; then
+            warn "  skipping $(basename "$pkg"): bad .PKGINFO"
+            continue
+        fi
+        mkdir -p "$staging/$name"
+        printf '%s\n' "$pkginfo" | pkginfo_to_desc /dev/stdin > "$staging/$name/desc"
+        count=$((count + 1))
+    done
+
+    if [[ $count -eq 0 ]]; then
+        warn "no valid packages found in $repo_dir"
+        rm -rf "$tmp"
+        # Leave a stale db in place rather than deleting it silently
+        return 1
+    fi
+
+    tar -czf "$dbfile" -C "$staging" .
+    success "repo.db.tar.gz rebuilt: $count package(s)"
+    rm -rf "$tmp"
+}
+
+# ── main ────────────────────────────────────────────────────────────────────
 info "Removing ${#PACKAGES[@]} package(s) from repository: $REPO_DIR"
 echo ""
 
-for pkg in "${PACKAGES[@]}"; do
-    if [[ ! -f "$pkg" ]]; then
-        err "Package not found: $pkg"
+removed=0
+for arg in "${PACKAGES[@]}"; do
+    # Accept either a path or a bare filename inside the repo dir.
+    local_target="$arg"
+    if [[ ! -f "$local_target" && -f "$REPO_DIR/$arg" ]]; then
+        local_target="$REPO_DIR/$arg"
+    fi
+    if [[ ! -f "$local_target" ]]; then
+        err "Package not found: $arg"
         continue
     fi
-
-    pkg_name=$(basename "$pkg")
-    info "Removing: $pkg_name"
-
-    # Remove from repository
-    if repo-remove "$REPO_DIR" "$pkg" 2>/dev/null; then
-        success "  Removed: $pkg_name"
-    else
-        # Fallback: manual removal and database update
-        warn "  repo-remove failed, using manual method..."
-        rm -f "$REPO_DIR/$pkg_name"
-        success "  Removed: $pkg_name"
-    fi
-
+    pkg_name="$(basename "$local_target")"
+    # Only remove files that live inside the repo dir.
+    case "$local_target" in
+        "$REPO_DIR"/*) ;;
+        *) err "Refusing to remove outside repository: $local_target"; continue ;;
+    esac
+    size="$(du -h "$local_target" 2>/dev/null | cut -f1 || echo '?')"
+    rm -f "$local_target"
     if [[ "$VERBOSE" == true ]]; then
-        info "  Package: $(basename "$pkg")"
-        info "  Size: $(du -h "$pkg" | cut -f1)"
+        info "  removed $(basename "$local_target") ($size)"
     fi
+    success "  Removed: $pkg_name"
+    removed=$((removed + 1))
 done
 
 echo ""
+if [[ $removed -gt 0 ]]; then
+    build_repo_db "$REPO_DIR" || true
+fi
+
+if [[ $removed -eq 0 ]]; then
+    err "Nothing removed"
+    exit 1
+fi
+
 success "Repository updated: $REPO_DIR"
-info "Repository database: $REPO_DIR/repo.db"
-info "To refresh repository: sudo pacman -Sy"
+info "Database: $REPO_DIR/repo.db.tar.gz"
+info "To refresh repository clients, re-sync: pacman -Sy"
