@@ -179,9 +179,11 @@ for arg in "${PACKAGES[@]}"; do
         continue
     fi
     pkg_name="$(basename "$local_target")"
-    # Only remove files that live inside the repo dir.
-    case "$local_target" in
-        "$REPO_DIR"/*) ;;
+    # Only remove files that resolve inside the repo dir (blocks ../ and symlinks).
+    repo_real="$(realpath "$REPO_DIR" 2>/dev/null || echo "$REPO_DIR")"
+    target_real="$(realpath "$local_target" 2>/dev/null || echo "$local_target")"
+    case "$target_real" in
+        "$repo_real"/*) ;;
         *) err "Refusing to remove outside repository: $local_target"; continue ;;
     esac
     size="$(du -h "$local_target" 2>/dev/null | cut -f1 || echo '?')"
