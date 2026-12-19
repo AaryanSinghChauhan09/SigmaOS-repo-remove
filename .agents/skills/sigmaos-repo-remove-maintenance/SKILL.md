@@ -1,6 +1,6 @@
 ---
 name: sigmaos-repo-remove-maintenance
-description: Maintain SigmaOS-repo-remove (sigmaos): Remove packages from a local pacman repository. Manage local repository database. Inspired by Arch Linux repo-remove.
+description: "Maintain SigmaOS-repo-remove (sigmaos): Remove packages from a local pacman repository. Manage local repository database. Inspired by Arch Linux repo-remove."
 ---
 
 # SigmaOS-repo-remove Maintenance & Parity Skill
