@@ -8,7 +8,7 @@ state. Regenerate rather than hand-editing; per-repo truth lives in
 
 - **Component:** SigmaOS-repo-remove
 - **Description:** Remove packages from a local pacman repository. Manage local repository database. Inspired by Arch Linux repo-remove.
-- **Implementation:** Shell tool(s): sigmaos-repo-remove
+- **Implementation:** shell tool(s): `sigmaos-repo-remove`
 - **Language:** shell · **Maturity:** Stable
 - **Tests:** `tests/` present · **CI workflows:** 1
 - **Last commit:** docs: sync AGENTS.md skills and add missing wiki Home.md (2026-12-20)
