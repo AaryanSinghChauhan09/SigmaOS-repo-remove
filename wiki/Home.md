@@ -4,7 +4,7 @@ Remove packages from a local pacman repository. Manage local repository database
 
 ## Overview
 
-`SigmaOS-repo-remove` is a SigmaOS component repository. It follows the fleet-wide
+`SigmaOS-repo-remove` — Remove packages from a local pacman repository. Manage local repository database. Inspired by Arch Linux repo-remove. It follows the fleet-wide
 engineering principles: single responsibility, fail-fast errors, secure
 defaults, AAA-tested code, and SigmaOS identity only.
 
