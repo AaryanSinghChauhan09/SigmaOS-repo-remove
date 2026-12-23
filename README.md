@@ -41,6 +41,12 @@ sigmaos-repo-remove --repo /custom/repo package.pkg.tar.zst
 | `-v, --verbose` | Verbose output |
 | `-h, --help` | Show this help |
 
+## What's next
+
+- Declared next milestone: Integration with sigmaos-repo-add
+- Regression-watch: keep parity audits green, respond to fleet issues, and document behavior changes in `wiki/`.
+- Agent entry points: `AGENTS.md` (rules), `STATUS.md` (current state + fleet connections), `COMPONENT.toml` (contract), `wiki/` (full docs).
+
 ## See Also
 
 - [SigmaOS-pacman](https://github.com/AaryanSinghChauhan09/SigmaOS-pacman) - Pacman wrapper
