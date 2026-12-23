@@ -8,6 +8,7 @@ kind = "package_manager"
 version = "0.1.0"
 format = "bash"
 id = "sigmaos-repo-remove"
+language = "shell"
 license = "GPL-3.0-or-later"
 description = "Remove packages from a local pacman repository. Manage local repository database. Inspired by Arch Linux repo-remove."
 
