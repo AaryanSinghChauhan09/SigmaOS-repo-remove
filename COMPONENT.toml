@@ -3,7 +3,7 @@
 # ---
 
 [component]
-name = "sigmaos-repo-remove"
+name = "SigmaOS-repo-remove"
 kind = "package_manager"
 version = "0.1.0"
 format = "bash"
